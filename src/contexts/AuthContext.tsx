@@ -1,165 +1,148 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import { Session, User } from '@supabase/supabase-js';
-import { supabase } from '@/integrations/supabase/client';
-import { useToast } from '@/hooks/use-toast';
+'use client';
+
+import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { jwtDecode } from 'jwt-decode';
+
+interface JwtPayload {
+  id: string;
+  email: string;
+  name: string;
+  role: 'user' | 'admin';
+  exp: number;
+  iat: number;
+}
+
+interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: 'user' | 'admin';
+}
 
 interface AuthContextType {
-  session: Session | null;
   user: User | null;
-  profile: any | null;
   isLoading: boolean;
-  signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string) => Promise<void>;
-  signOut: () => Promise<void>;
-  refreshProfile: () => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string, name: string) => Promise<void>;
+  logout: () => void;
+  isAuthenticated: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
-  const [session, setSession] = useState<Session | null>(null);
+export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const { toast } = useToast();
+  const navigate = useNavigate();
 
   useEffect(() => {
-    // Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchProfile(session.user.id);
-      } else {
-        setIsLoading(false);
-      }
-    });
-
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
-        setSession(session);
-        setUser(session?.user ?? null);
-        
-        if (session?.user) {
-          await fetchProfile(session.user.id);
-        } else {
-          setProfile(null);
-          setIsLoading(false);
-        }
-      }
-    );
-
-    return () => {
-      subscription.unsubscribe();
-    };
+    checkAuth();
   }, []);
 
-  const fetchProfile = async (userId: string) => {
+  const checkAuth = async () => {
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single();
-      
-      if (error) {
-        throw error;
+      const token = localStorage.getItem('auth_token');
+      if (token) {
+        const decoded = jwtDecode<JwtPayload>(token);
+        if (decoded.exp && decoded.exp * 1000 > Date.now()) {
+          const { exp, iat, ...userData } = decoded;
+          setUser(userData);
+        } else {
+          localStorage.removeItem('auth_token');
+        }
       }
-      
-      setProfile(data);
-    } catch (error: any) {
-      console.error('Error fetching profile:', error.message);
+    } catch (error) {
+      console.error('Auth check failed:', error);
+      localStorage.removeItem('auth_token');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const refreshProfile = async () => {
-    if (!user) return;
-    
+  const login = async (email: string, password: string) => {
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', user.id)
-        .single();
-        
-      if (error) throw error;
-      setProfile(data);
+      setIsLoading(true);
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email, password }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Login failed');
+      }
+
+      const { token } = await response.json();
+      localStorage.setItem('auth_token', token);
+      const decoded = jwtDecode<JwtPayload>(token);
+      const { exp, iat, ...userData } = decoded;
+      setUser(userData);
+      navigate('/dashboard');
     } catch (error) {
-      console.error('Error refreshing profile:', error);
-    }
-  };
-
-  const signIn = async (email: string, password: string) => {
-    try {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) throw error;
-    } catch (error: any) {
-      toast({
-        title: "Login failed",
-        description: error.message,
-        variant: "destructive",
-      });
+      console.error('Login failed:', error);
       throw error;
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  const signUp = async (email: string, password: string) => {
+  const register = async (email: string, password: string, name: string) => {
     try {
-      const { error } = await supabase.auth.signUp({ email, password });
-      if (error) throw error;
-      
-      toast({
-        title: "Registration successful",
-        description: "Please check your email for a confirmation link.",
+      setIsLoading(true);
+      const response = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email, password, name }),
       });
-    } catch (error: any) {
-      toast({
-        title: "Registration failed",
-        description: error.message,
-        variant: "destructive",
-      });
+
+      if (!response.ok) {
+        throw new Error('Registration failed');
+      }
+
+      const { token } = await response.json();
+      localStorage.setItem('auth_token', token);
+      const decoded = jwtDecode<JwtPayload>(token);
+      const { exp, iat, ...userData } = decoded;
+      setUser(userData);
+      navigate('/dashboard');
+    } catch (error) {
+      console.error('Registration failed:', error);
       throw error;
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  const signOut = async () => {
-    try {
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
-    } catch (error: any) {
-      toast({
-        title: "Sign out failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    }
+  const logout = () => {
+    localStorage.removeItem('auth_token');
+    setUser(null);
+    navigate('/');
   };
 
   const value = {
-    session,
     user,
-    profile,
     isLoading,
-    signIn,
-    signUp,
-    signOut,
-    refreshProfile
+    login,
+    register,
+    logout,
+    isAuthenticated: !!user,
   };
 
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-export const useAuth = () => {
+export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {
     throw new Error('useAuth must be used within an AuthProvider');
   }
   return context;
-};
+}
+
+// Move the withAuth HOC to a separate file to fix the Fast Refresh warning
+export { withAuth } from './withAuth.tsx';
